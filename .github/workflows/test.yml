@@ -32,3 +32,4 @@ jobs:
         run: python -c "from pathlib import Path; import subprocess, sys; subprocess.check_call([sys.executable, '-m', 'pip', 'install', str(next(Path('dist').glob('*.whl')))])"
       - run: python -m pip check
       - run: python -u tests/smoke_installed.py
+      - run: python -u tests/smoke_remote.py

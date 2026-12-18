@@ -32,7 +32,7 @@ from .memory import SqliteStore, get_memories, save_memory
 from .output import OutputHandler
 from .prompt import prompt_templates
 from .storage import ConversationManager
-from .tool import McpServerConfig, McpToolkit, McpTool
+from .tool import McpServerConfig, McpToolkit, McpTool, RemoteServerParameters
 
 
 async def run() -> None:
@@ -146,10 +146,12 @@ def server_configs(config: AppConfig) -> list[McpServerConfig]:
     return [
         McpServerConfig(
             server_name=name,
-            server_param=StdioServerParameters(
-                command=server.command,
-                args=server.args or [],
-                env=server.env or None,
+            server_param=(
+                StdioServerParameters(command=server.command, args=server.args, env=server.env or None)
+                if server.transport == "stdio"
+                else RemoteServerParameters(
+                    transport=server.transport, url=server.url, headers=server.headers
+                )
             ),
             exclude_tools=server.exclude_tools or [],
         )

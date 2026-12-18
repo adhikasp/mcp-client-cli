@@ -62,6 +62,9 @@ This act as alternative client beside Claude Desktop. Additionally you can use a
    llm "What is the capital city of North Sumatra?"
    ```
 
+For **remote MCP servers**, configure a Streamable HTTP URL or an explicit
+legacy SSE transport; see the [remote server example](CONFIG.md#remote-mcp-servers).
+
 ## Verify your install
 
 ```sh
