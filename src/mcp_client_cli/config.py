@@ -23,7 +23,7 @@ class LLMConfig:
         return cls(
             model=config.get("model", cls.model),
             provider=config.get("provider", cls.provider),
-            api_key=config.get("api_key", os.getenv("LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))),
+            api_key=config.get("api_key", os.getenv("LLM_API_KEY")),
             temperature=config.get("temperature", cls.temperature),
             base_url=config.get("base_url"),
         )
@@ -67,20 +67,20 @@ class AppConfig:
         if chosen_path is None:
             raise FileNotFoundError(f"Could not find config file in any of: {', '.join(map(str, config_paths))}")
 
-        with open(chosen_path, 'r') as f:
+        with open(chosen_path, encoding='utf-8') as f:
             config = commentjson.load(f)
 
         # Extract tools requiring confirmation
         tools_requires_confirmation = []
-        for server_config in config["mcpServers"].values():
+        for server_config in config.get("mcpServers", {}).values():
             tools_requires_confirmation.extend(server_config.get("requires_confirmation", []))
 
         return cls(
             llm=LLMConfig.from_dict(config.get("llm", {})),
-            system_prompt=config["systemPrompt"],
+            system_prompt=config.get("systemPrompt", "You are a helpful assistant."),
             mcp_servers={
                 name: ServerConfig.from_dict(server_config)
-                for name, server_config in config["mcpServers"].items()
+                for name, server_config in config.get("mcpServers", {}).items()
             },
             tools_requires_confirmation=tools_requires_confirmation
         )

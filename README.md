@@ -10,7 +10,7 @@ This act as alternative client beside Claude Desktop. Additionally you can use a
 
 ## Setup
 
-1. Install via pip:
+1. With Python 3.12 or newer, install via pip:
    ```bash
    pip install mcp-client-cli
    ```
@@ -54,13 +54,25 @@ This act as alternative client beside Claude Desktop. Additionally you can use a
    - See [CONFIG.md](CONFIG.md) for complete documentation of the configuration format
    - Use `requires_confirmation` to specify which tools need user confirmation before execution
    - The LLM API key can also be set via environment variables `LLM_API_KEY` or `OPENAI_API_KEY`
-   - The config file can be placed in either `~/.llm/config.json` or `$PWD/.llm/config.json`
+   - The config file can be placed in either `~/.llm/config.json` or `$PWD/mcp-server-config.json` (takes precedence)
    - You can comment the JSON config file with `//` if you like to switch around the configuration
 
 3. Run the CLI:
    ```bash
    llm "What is the capital city of North Sumatra?"
    ```
+
+## Verify your install
+
+```sh
+llm --version
+llm --help
+llm --list-prompts
+```
+
+These commands do not need a model key or MCP server. With a configuration in place, use
+`llm --list-tools` to verify discovery, then run your first prompt. If a tool requires approval
+and stdin is not interactive, the CLI denies the call instead of consuming piped input as approval.
 
 ## Usage
 

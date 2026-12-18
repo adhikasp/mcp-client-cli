@@ -1,52 +1,45 @@
 from datetime import datetime, timedelta
-from typing import Optional, List
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from mcp import StdioServerParameters, types
 import json
 import aiosqlite
 import uuid
 
-from .const import *
+from .const import CACHE_DIR, CACHE_EXPIRY_HOURS
 
-def get_cached_tools(server_param: StdioServerParameters) -> Optional[List[types.Tool]]:
-    """Retrieve cached tools if available and not expired.
-    
-    Args:
-        server_param (StdioServerParameters): The server parameters to identify the cache.
-    
-    Returns:
-        Optional[List[types.Tool]]: A list of tools if cache is available and not expired, otherwise None.
-    """
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_key = f"{server_param.command}-{'-'.join(server_param.args)}".replace("/", "-")
-    cache_file = CACHE_DIR / f"{cache_key}.json"
-    
-    if not cache_file.exists():
+def _cache_path(server: StdioServerParameters) -> Path:
+    identity = json.dumps([server.command, server.args, str(server.cwd or Path.cwd())], ensure_ascii=False)
+    return CACHE_DIR / f"{sha256(identity.encode()).hexdigest()}.json"
+
+
+def get_cached_tools(server_param: StdioServerParameters) -> list[types.Tool] | None:
+    try:
+        cache_data = json.loads(_cache_path(server_param).read_text(encoding="utf-8"))
+        cached_time = datetime.fromisoformat(cache_data["cached_at"])
+        if datetime.now() - cached_time > timedelta(hours=CACHE_EXPIRY_HOURS):
+            return None
+        return [types.Tool.model_validate(tool) for tool in cache_data["tools"]]
+    except (OSError, ValueError, TypeError, KeyError):
         return None
-        
-    cache_data = json.loads(cache_file.read_text())
-    cached_time = datetime.fromisoformat(cache_data["cached_at"])
-    
-    if datetime.now() - cached_time > timedelta(hours=CACHE_EXPIRY_HOURS):
-        return None
-            
-    return [types.Tool(**tool) for tool in cache_data["tools"]]
 
 
-def save_tools_cache(server_param: StdioServerParameters, tools: List[types.Tool]) -> None:
-    """Save tools to cache.
-    
-    Args:
-        server_param (StdioServerParameters): The server parameters to identify the cache.
-        tools (List[types.Tool]): The list of tools to be cached.
-    """
-    cache_key = f"{server_param.command}-{'-'.join(server_param.args)}".replace("/", "-")
-    cache_file = CACHE_DIR / f"{cache_key}.json"
-    
-    cache_data = {
-        "cached_at": datetime.now().isoformat(),
-        "tools": [tool.model_dump() for tool in tools]
-    }
-    cache_file.write_text(json.dumps(cache_data))
+def save_tools_cache(server_param: StdioServerParameters, tools: list[types.Tool]) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=CACHE_DIR, mode="w", encoding="utf-8", delete=False) as handle:
+            pending = Path(handle.name)
+            json.dump(
+                {"cached_at": datetime.now().isoformat(), "tools": [tool.model_dump(mode="json") for tool in tools]},
+                handle,
+            )
+        try:
+            pending.replace(_cache_path(server_param))
+        finally:
+            pending.unlink(missing_ok=True)
+    except OSError:
+        pass  # Caching is optional.
 
 
 class ConversationManager:

@@ -5,8 +5,8 @@ This document describes the configuration format for the MCP Client CLI. The con
 ## Configuration File Location
 
 The configuration file can be placed in either:
+- `mcp-server-config.json` (current directory; checked first)
 - `~/.llm/config.json` (user's home directory)
-- `mcp-server-config.json` (in the current working directory)
 
 ## Configuration Structure
 
@@ -43,7 +43,7 @@ The configuration file can be placed in either:
 |-------|------|----------|-------------|
 | `systemPrompt` | string | Yes | System prompt for the LLM |
 | `llm` | object | No | LLM configuration |
-| `mcpServers` | object | Yes | Dictionary of MCP server configurations |
+| `mcpServers` | object | No | Dictionary of MCP server configurations |
 
 ### LLM Configuration
 
@@ -64,10 +64,10 @@ The configuration file can be placed in either:
 |-------|------|----------|---------|-------------|
 | `command` | string | Yes | - | Command to run the server |
 | `args` | array | No | `[]` | Command-line arguments |
-| `env` | object | No | `{}` | Environment variables |
+| `env` | object | No | `{}` | Extra environment variables for this MCP process |
 | `enabled` | boolean | No | `true` | Whether the server is enabled |
 | `exclude_tools` | array | No | `[]` | Tool names to exclude |
-| `requires_confirmation` | array | No | `[]` | Tools requiring user confirmation |
+| `requires_confirmation` | array | No | `[]` | Tools requiring interactive approval before dispatch; denied without a TTY |
 
 ## Example Configuration
 
@@ -124,3 +124,6 @@ The configuration file supports comments with `//` syntax:
   }
 }
 ```
+MCP subprocesses inherit the SDK's basic environment (for example PATH). Add any
+additional server-specific variables in its `env` block; the parent process's
+API keys are not all passed to every MCP server.

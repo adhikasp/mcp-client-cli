@@ -25,7 +25,7 @@ The project uses:
 1. User provides a query via CLI
 2. `cli.py` parses arguments and loads configuration
 3. MCP servers are initialized and tools are loaded
-4. A LangGraph ReAct agent processes the query with available tools
+4. A LangChain `create_agent` graph processes the query with available tools
 5. Results are streamed back to the user with Rich formatting
 
 ## Directory Structure
@@ -90,7 +90,7 @@ Create `~/.llm/config.json` with your LLM and MCP server settings. See `CONFIG.m
 
 1. **Configuration**: Use dataclasses in `config.py` with `from_dict` class methods
 2. **Tools**: MCP tools are wrapped as LangChain `BaseTool` subclasses
-3. **State Management**: Use `TypedDict` for agent state (see `AgentState` in `cli.py`)
+3. **State Management**: Use the LangChain agent state and SQLite checkpointer
 4. **Output**: Use Rich library for formatted terminal output
 
 ### Error Handling
@@ -128,23 +128,16 @@ Persistent storage:
 
 ## Testing
 
-Currently, the project has installation verification tests that run on all platforms (Linux, Windows, macOS). These tests verify:
-
-1. Package installs correctly
-2. CLI entry point works (`llm --help`)
-
-To run locally:
-
-```bash
-llm --help
-```
+Build the wheel, install it in an isolated environment, and run
+`tests/smoke_installed.py` with that environment's Python. It exercises the installed
+`llm` command against a loopback test model and a local stdio MCP server. No credentials
+or live providers are needed.
 
 ## CI/CD
 
 ### Test Workflow (`.github/workflows/test.yml`)
-- Triggers on push/PR to main/master
-- Tests installation on Ubuntu, Windows, macOS
-- Uses Python 3.12
+- Runs on Ubuntu, Windows, and macOS with Python 3.12 and 3.14.
+- Builds and installs the wheel, checks dependencies, and runs the end-to-end smoke test.
 
 ### Release Workflow (`.github/workflows/release.yml`)
 - Triggers on push to master when commit message contains "release"
