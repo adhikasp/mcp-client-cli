@@ -1,10 +1,10 @@
 """Configuration management for the MCP client CLI."""
 
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
 import os
 import commentjson
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
+from urllib.parse import urlsplit
 
 from .const import CONFIG_FILE, CONFIG_DIR
 
@@ -30,25 +30,63 @@ class LLMConfig:
 
 @dataclass
 class ServerConfig:
-    """Configuration for an MCP server."""
-    command: str
-    args: List[str] = None
-    env: Dict[str, str] = None
+    """Configuration for a local or remote MCP server."""
+
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     enabled: bool = True
-    exclude_tools: List[str] = None
-    requires_confirmation: List[str] = None
+    exclude_tools: list[str] = field(default_factory=list)
+    requires_confirmation: list[str] = field(default_factory=list)
+    transport: Literal["stdio", "streamable-http", "sse"] = "stdio"
+    url: str | None = field(default=None, repr=False)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_dict(cls, config: dict) -> "ServerConfig":
-        """Create ServerConfig from dictionary."""
+    def from_dict(cls, config: dict, *, name: str = "MCP server") -> "ServerConfig":
+        """Parse and validate the transport without including secrets in errors."""
+        command, url = config.get("command"), config.get("url")
+        transport = config.get("transport", "streamable-http" if url is not None else "stdio")
+        args, env = config.get("args") or [], config.get("env") or {}
+        headers = config.get("headers") or {}
+        if transport == "stdio":
+            if not isinstance(command, str) or not command.strip() or url is not None:
+                raise ValueError(f"{name}: stdio requires a command and no URL.")
+            if headers:
+                raise ValueError(f"{name}: headers are only supported for HTTP transports.")
+        elif transport in ("streamable-http", "sse"):
+            if command is not None or args or env:
+                raise ValueError(f"{name}: {transport} uses a URL, not command, args or env.")
+            if not isinstance(url, str) or not url or any(c.isspace() for c in url):
+                raise ValueError(f"{name}: {transport} requires an absolute HTTP(S) URL.")
+            try:
+                parsed = urlsplit(url)
+                valid = (
+                    parsed.scheme in ("http", "https")
+                    and bool(parsed.hostname)
+                    and parsed.username is None
+                    and parsed.password is None
+                    and not parsed.fragment
+                )
+                _ = parsed.port  # Validate malformed ports without printing the URL.
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError(f"{name}: expected an HTTP(S) URL without userinfo or a fragment.")
+            if not isinstance(headers, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()
+            ):
+                raise ValueError(f"{name}: headers must be a mapping of strings to strings.")
+        else:
+            raise ValueError(f"{name}: transport must be stdio, streamable-http or sse.")
+
         return cls(
-            command=config["command"],
-            args=config.get("args", []),
-            env=config.get("env", {}),
+            command=command, args=args, env=env, transport=transport, url=url, headers=headers,
             enabled=config.get("enabled", True),
-            exclude_tools=config.get("exclude_tools", []),
-            requires_confirmation=config.get("requires_confirmation", [])
+            exclude_tools=config.get("exclude_tools") or [],
+            requires_confirmation=config.get("requires_confirmation") or [],
         )
+
 
 @dataclass
 class AppConfig:
@@ -79,7 +117,7 @@ class AppConfig:
             llm=LLMConfig.from_dict(config.get("llm", {})),
             system_prompt=config.get("systemPrompt", "You are a helpful assistant."),
             mcp_servers={
-                name: ServerConfig.from_dict(server_config)
+                name: ServerConfig.from_dict(server_config, name=f"MCP server {name!r}")
                 for name, server_config in config.get("mcpServers", {}).items()
             },
             tools_requires_confirmation=tools_requires_confirmation

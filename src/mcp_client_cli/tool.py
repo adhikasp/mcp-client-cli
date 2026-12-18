@@ -1,26 +1,53 @@
-"""MCP stdio tool discovery and invocation for the LangChain agent."""
+"""MCP tool discovery and invocation for the LangChain agent."""
 
 import asyncio
-from typing import Any
+from contextlib import AsyncExitStack
+from typing import Any, Literal
+
+import httpx2
 
 from langchain_core.tools import BaseTool, BaseToolkit, ToolException
 from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic_core import to_json
 
 from .storage import get_cached_tools, save_tools_cache
 
 
+class RemoteServerParameters(BaseModel):
+    transport: Literal["streamable-http", "sse"]
+    url: str = Field(repr=False)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
+
+
+ServerParameters = StdioServerParameters | RemoteServerParameters
+
+
+def _safe_connection_error(error: Exception) -> str:
+    """Do not echo remote headers, URL, request bodies, or exception text."""
+    if isinstance(error, BaseExceptionGroup):
+        return ", ".join(dict.fromkeys(_safe_connection_error(e) for e in error.exceptions))
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return f"HTTP {status}"
+    if isinstance(error, TimeoutError):
+        return "connection timed out"
+    return type(error).__name__
+
+
 class McpServerConfig(BaseModel):
     server_name: str
-    server_param: StdioServerParameters
+    server_param: ServerParameters
     exclude_tools: list[str] = Field(default_factory=list)
 
 
 class McpToolkit(BaseToolkit):
     name: str
-    server_param: StdioServerParameters
+    server_param: ServerParameters
     exclude_tools: list[str] = Field(default_factory=list)
     _tools: list[BaseTool] = PrivateAttr(default_factory=list)
     _owner: asyncio.Task | None = PrivateAttr(default=None)
@@ -32,12 +59,23 @@ class McpToolkit(BaseToolkit):
         # AnyIO cancel scopes belong to the task that entered them. This task
         # owns both context managers for the entire lifetime of the subprocess.
         try:
-            async with stdio_client(self.server_param) as (read, write):
-                async with ClientSession(read, write, read_timeout_seconds=60.0) as session:
-                    await session.initialize()
-                    if not ready.done():
-                        ready.set_result(session)
-                    await self._done.wait()
+            async with AsyncExitStack() as stack:
+                params = self.server_param
+                if isinstance(params, StdioServerParameters):
+                    transport = stdio_client(params)
+                elif params.transport == "sse":
+                    transport = sse_client(params.url, headers=params.headers)
+                else:
+                    http = await stack.enter_async_context(
+                        httpx2.AsyncClient(headers=params.headers, timeout=httpx2.Timeout(60, connect=10))
+                    )
+                    transport = streamable_http_client(params.url, http_client=http)
+                read, write = await stack.enter_async_context(transport)
+                session = await stack.enter_async_context(ClientSession(read, write, read_timeout_seconds=60.0))
+                await session.initialize()
+                if not ready.done():
+                    ready.set_result(session)
+                await self._done.wait()
         except asyncio.CancelledError:
             if not ready.done():
                 ready.cancel()
@@ -61,7 +99,11 @@ class McpToolkit(BaseToolkit):
         return await asyncio.wait_for(asyncio.shield(ready), timeout=65)
 
     async def initialize(self, force_refresh: bool = False) -> None:
-        cached = None if force_refresh else get_cached_tools(self.server_param)
+        params = self.server_param
+        # Remote capabilities may depend on credentials. Avoid putting their
+        # endpoint or returned catalog into the shared on-disk stdio cache.
+        use_cache = isinstance(params, StdioServerParameters)
+        cached = get_cached_tools(params) if use_cache and not force_refresh else None
         if cached is None:
             try:
                 session = await self._start_session()
@@ -74,9 +116,11 @@ class McpToolkit(BaseToolkit):
                     cursors.add(page.next_cursor)
                     page = await session.list_tools(params=types.PaginatedRequestParams(cursor=page.next_cursor))
                     cached.extend(page.tools)
-                save_tools_cache(self.server_param, cached)
+                if use_cache:
+                    save_tools_cache(params, cached)
             except Exception as error:
-                raise RuntimeError(f"Could not list tools from MCP server {self.name!r}: {error}") from error
+                detail = str(error) if use_cache else _safe_connection_error(error)
+                raise RuntimeError(f"Could not list tools from MCP server {self.name!r}: {detail}") from None
         self._tools = [
             McpTool(
                 name=schema.name,
@@ -115,7 +159,12 @@ class McpTool(BaseTool):
             session = await self.toolkit._start_session()
             result = await session.call_tool(self.name, arguments=kwargs)
         except Exception as error:
-            raise ToolException(f"{self.toolkit_name}/{self.name} failed: {error}") from error
+            detail = (
+                _safe_connection_error(error)
+                if isinstance(self.toolkit.server_param, RemoteServerParameters)
+                else str(error)
+            )
+            raise ToolException(f"{self.toolkit_name}/{self.name} failed: {detail}") from None
         content = to_json(result.content).decode()
         if result.is_error:
             raise ToolException(content)

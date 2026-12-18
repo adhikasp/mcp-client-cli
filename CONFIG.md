@@ -62,12 +62,38 @@ The configuration file can be placed in either:
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `command` | string | Yes | - | Command to run the server |
+| `command` | string | For stdio | - | Command to run the server |
 | `args` | array | No | `[]` | Command-line arguments |
 | `env` | object | No | `{}` | Extra environment variables for this MCP process |
 | `enabled` | boolean | No | `true` | Whether the server is enabled |
 | `exclude_tools` | array | No | `[]` | Tool names to exclude |
 | `requires_confirmation` | array | No | `[]` | Tools requiring interactive approval before dispatch; denied without a TTY |
+
+### Remote MCP servers
+
+Use `url` instead of `command` for a remote server. URL-only configurations
+use Streamable HTTP. Set `"transport": "sse"` explicitly for legacy servers.
+
+```json
+{
+  "mcpServers": {
+    "remote": {
+      "transport": "streamable-http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {"Authorization": "Bearer YOUR_TOKEN"},
+      "exclude_tools": [],
+      "requires_confirmation": []
+    }
+  }
+}
+```
+
+Use HTTPS for real remote servers. Keep tokens out of version control and
+URLs, and set authorization headers only if the server requires them. Remote
+tool lists are discovered per invocation rather than cached to disk, so
+changing credentials cannot reuse a previous credential's tool catalog.
+`enabled`, `exclude_tools` and `requires_confirmation` work with both local
+and remote servers. `args` and `env` are for stdio subprocesses only.
 
 ## Example Configuration
 
