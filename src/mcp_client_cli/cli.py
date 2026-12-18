@@ -4,69 +4,57 @@
 Simple llm CLI that acts as MCP client.
 """
 
-from datetime import datetime
 import argparse
 import asyncio
-import os
-from typing import Annotated, TypedDict
-import uuid
-import sys
-import re
-import anyio
-from langchain_core.messages import BaseMessage, HumanMessage
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.language_models.chat_models import BaseChatModel
-from langgraph.prebuilt import create_react_agent
-from langgraph.managed import IsLastStep
-from langgraph.graph.message import add_messages
-from langchain.chat_models import init_chat_model
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from rich.console import Console
-from rich.table import Table
 import base64
-import imghdr as imghdr
-import mimetypes
+from datetime import datetime
+from importlib.metadata import version
+import json
+import re
+import sys
+import uuid
 
-from .input import *
-from .const import *
-from .output import *
-from .storage import *
-from .tool import *
-from .prompt import *
-from .memory import *
+import filetype
+from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_tool_call
+from langchain.chat_models import init_chat_model
+from langchain_core.messages import HumanMessage, ToolMessage
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from mcp import StdioServerParameters
+from rich.console import Console
+from rich.prompt import Confirm
+from rich.table import Table
+
 from .config import AppConfig
+from .const import SQLITE_DB
+from .input import get_clipboard_content
+from .memory import SqliteStore, get_memories, save_memory
+from .output import OutputHandler
+from .prompt import prompt_templates
+from .storage import ConversationManager
+from .tool import McpServerConfig, McpToolkit, McpTool
 
-# The AgentState class is used to maintain the state of the agent during a conversation.
-class AgentState(TypedDict):
-    # A list of messages exchanged in the conversation.
-    messages: Annotated[list[BaseMessage], add_messages]
-    # A flag indicating whether the current step is the last step in the conversation.
-    is_last_step: IsLastStep
-    # The current date and time, used for context in the conversation.
-    today_datetime: str
-    # The user's memories.
-    memories: str = "no memories"
-    remaining_steps: int = 5
 
 async def run() -> None:
     """Run the LLM agent."""
     args = setup_argument_parser()
-    query, is_conversation_continuation = parse_query(args)
-    app_config = AppConfig.load()
-    
-    if args.list_tools:
-        await handle_list_tools(app_config, args)
-        return
-    
-    if args.show_memories:
-        await handle_show_memories()
-        return
-        
     if args.list_prompts:
         handle_list_prompts()
         return
-        
-    await handle_conversation(args, query, is_conversation_continuation, app_config)
+    if args.show_memories:
+        await handle_show_memories()
+        return
+
+    app_config = AppConfig.load()
+    if args.list_tools:
+        await handle_list_tools(app_config, args)
+        return
+
+    query, continuing = parse_query(args)
+    if not query.content:
+        raise ValueError("No prompt provided. Run llm --help for examples.")
+    await handle_conversation(args, query, continuing, app_config)
+
 
 def setup_argument_parser() -> argparse.Namespace:
     """Setup and return the argument parser."""
@@ -84,6 +72,7 @@ Examples:
   llm --no-confirmations "search web"      Run tools without confirmation
         """
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('mcp-client-cli')}")
     parser.add_argument('query', nargs='*', default=[],
                        help='The query to process (default: read from stdin). '
                             'Special prefixes:\n'
@@ -111,41 +100,31 @@ Examples:
 
 async def handle_list_tools(app_config: AppConfig, args: argparse.Namespace) -> None:
     """Handle the --list-tools command."""
-    server_configs = [
-        McpServerConfig(
-            server_name=name,
-            server_param=StdioServerParameters(
-                command=config.command,
-                args=config.args or [],
-                env={**(config.env or {}), **os.environ}
-            ),
-            exclude_tools=config.exclude_tools or []
-        )
-        for name, config in app_config.get_enabled_servers().items()
-    ]
-    toolkits, tools = await load_tools(server_configs, args.no_tools, args.force_refresh)
-    
-    console = Console()
-    table = Table(title="Available LLM Tools")
-    table.add_column("Toolkit", style="cyan")
-    table.add_column("Tool Name", style="cyan")
-    table.add_column("Description", style="green")
+    toolkits, tools = await load_tools(server_configs(app_config), args.no_tools, args.force_refresh)
+    try:
+        console = Console()
+        table = Table(title="Available LLM Tools")
+        table.add_column("Toolkit", style="cyan")
+        table.add_column("Tool Name", style="cyan")
+        table.add_column("Description", style="green")
+        for tool in tools:
+            if isinstance(tool, McpTool):
+                table.add_row(tool.toolkit_name, tool.name, tool.description)
+        console.print(table)
+    finally:
+        await close_toolkits(toolkits)
 
-    for tool in tools:
-        if isinstance(tool, McpTool):
-            table.add_row(tool.toolkit_name, tool.name, tool.description)
-
-    console.print(table)
-
-    for toolkit in toolkits:
-        await toolkit.close()
 
 async def handle_show_memories() -> None:
     """Handle the --show-memories command."""
     store = SqliteStore(SQLITE_DB)
     memories = await get_memories(store)
     console = Console()
+    if not memories:
+        console.print("No saved memories.")
+        return
     table = Table(title="My LLM Memories")
+    table.add_column("Memory")
     for memory in memories:
         table.add_row(memory)
     console.print(table)
@@ -163,118 +142,142 @@ def handle_list_prompts() -> None:
         
     console.print(table)
 
-async def load_tools(server_configs: list[McpServerConfig], no_tools: bool, force_refresh: bool) -> tuple[list, list]:
-    """Load and convert MCP tools to LangChain tools."""
-    if no_tools:
-        return [], []
-        
-    toolkits = []
-    langchain_tools = []
-    
-    async def convert_toolkit(server_config: McpServerConfig):
-        toolkit = await convert_mcp_to_langchain_tools(server_config, force_refresh)
-        toolkits.append(toolkit)
-        langchain_tools.extend(toolkit.get_tools())
-
-    async with anyio.create_task_group() as tg:
-        for server_param in server_configs:
-            tg.start_soon(convert_toolkit, server_param)
-            
-    langchain_tools.append(save_memory)
-    return toolkits, langchain_tools
-
-async def handle_conversation(args: argparse.Namespace, query: HumanMessage, 
-                            is_conversation_continuation: bool, app_config: AppConfig) -> None:
-    """Handle the main conversation flow."""
-    server_configs = [
+def server_configs(config: AppConfig) -> list[McpServerConfig]:
+    return [
         McpServerConfig(
             server_name=name,
             server_param=StdioServerParameters(
-                command=config.command,
-                args=config.args or [],
-                env={**(config.env or {}), **os.environ}
+                command=server.command,
+                args=server.args or [],
+                env=server.env or None,
             ),
-            exclude_tools=config.exclude_tools or []
+            exclude_tools=server.exclude_tools or [],
         )
-        for name, config in app_config.get_enabled_servers().items()
+        for name, server in config.get_enabled_servers().items()
     ]
-    toolkits, tools = await load_tools(server_configs, args.no_tools, args.force_refresh)
-    
-    extra_body = {}
-    if app_config.llm.base_url and "openrouter" in app_config.llm.base_url:
-        extra_body = {"transforms": ["middle-out"]}
-    # Override model if specified in command line
-    if args.model:
-        app_config.llm.model = args.model
-        
-    model: BaseChatModel = init_chat_model(
-        model=app_config.llm.model,
-        model_provider=app_config.llm.provider,
-        api_key=app_config.llm.api_key,
-        temperature=app_config.llm.temperature,
-        base_url=app_config.llm.base_url,
-        default_headers={
+
+
+async def close_toolkits(toolkits: list[McpToolkit]) -> None:
+    await asyncio.gather(*(toolkit.close() for toolkit in toolkits))
+
+
+async def load_tools(configs: list[McpServerConfig], no_tools: bool, force_refresh: bool) -> tuple[list, list]:
+    if no_tools:
+        return [], []
+
+    toolkits = [
+        McpToolkit(name=c.server_name, server_param=c.server_param, exclude_tools=c.exclude_tools)
+        for c in configs
+    ]
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            for toolkit in toolkits:
+                tasks.create_task(toolkit.initialize(force_refresh=force_refresh))
+        tools = [save_memory, *(tool for toolkit in toolkits for tool in toolkit.get_tools())]
+        names = set()
+        for tool in tools:
+            if tool.name in names:
+                raise ValueError(f"Duplicate tool name {tool.name!r}; use exclude_tools to resolve the conflict.")
+            names.add(tool.name)
+        return toolkits, tools
+    except BaseException:
+        await close_toolkits(toolkits)
+        raise
+
+
+def approval_middleware(protected: set[str], output: OutputHandler):
+    """Check each selected tool before dispatch, including parallel tool calls."""
+    lock = asyncio.Lock()
+
+    @wrap_tool_call
+    async def approve(request, handler):
+        name = request.tool_call["name"]
+        if name in protected:
+            async with lock:
+                if not sys.stdin.isatty():
+                    approved = False
+                else:
+                    output.stop()
+                    try:
+                        console = Console(stderr=True)
+                        console.print(
+                            f"Tool {name}: {json.dumps(request.tool_call['args'], ensure_ascii=False)}",
+                            markup=False,
+                            highlight=False,
+                        )
+                        approved = Confirm.ask("Allow this call?", default=False, console=console)
+                    except (EOFError, KeyboardInterrupt):
+                        approved = False
+                    finally:
+                        output.start()
+                if not approved:
+                    return ToolMessage(
+                        content=f"Tool {name} denied: user approval was not granted.",
+                        tool_call_id=request.tool_call["id"],
+                        status="error",
+                    )
+        return await handler(request)
+
+    return approve
+
+
+async def handle_conversation(
+    args: argparse.Namespace, query: HumanMessage, continuing: bool, app_config: AppConfig
+) -> None:
+    """Run the agent. Model errors fail the process without overwriting the last conversation."""
+    llm = app_config.llm
+    kwargs = {"temperature": llm.temperature}
+    if llm.api_key:
+        kwargs["api_key"] = llm.api_key
+    if llm.base_url:
+        kwargs["base_url"] = llm.base_url
+    if llm.provider == "openai":
+        kwargs["default_headers"] = {
             "X-Title": "mcp-client-cli",
             "HTTP-Referer": "https://github.com/adhikasp/mcp-client-cli",
-        },
-        extra_body=extra_body
-    )
+        }
+        # Custom endpoints, including OpenRouter and local servers, use Chat Completions.
+        if llm.base_url:
+            kwargs["use_responses_api"] = False
+    model = init_chat_model(model=args.model or llm.model, model_provider=llm.provider, **kwargs)
 
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", app_config.system_prompt),
-        ("placeholder", "{messages}")
-    ]).partial(today_datetime=datetime.now().isoformat())
-
-    conversation_manager = ConversationManager(SQLITE_DB)
-    
-    async with AsyncSqliteSaver.from_conn_string(SQLITE_DB) as checkpointer:
+    toolkits, tools = await load_tools(server_configs(app_config), args.no_tools, args.force_refresh)
+    try:
+        manager = ConversationManager(SQLITE_DB)
         store = SqliteStore(SQLITE_DB)
         memories = await get_memories(store)
-        formatted_memories = "\n".join(f"- {memory}" for memory in memories)
-        agent_executor = create_react_agent(
-            model, tools, state_schema=AgentState, 
-            prompt=prompt, checkpointer=checkpointer, store=store
-        )
-        
-        thread_id = (await conversation_manager.get_last_id() if is_conversation_continuation 
-                    else uuid.uuid4().hex)
-
-        input_messages = AgentState(
-            messages=[query], 
-            today_datetime=datetime.now().isoformat(),
-            memories=formatted_memories,
-            remaining_steps=3
-        )
-
+        prompt = app_config.system_prompt.replace("{today_datetime}", datetime.now().isoformat())
+        prompt = prompt.replace("{memories}", "\n".join(f"- {memory}" for memory in memories) or "No saved memories.")
         output = OutputHandler(text_only=args.text_only, only_last_message=args.no_intermediates)
-        output.start()
-        try:
-            async for chunk in agent_executor.astream(
-                input_messages,
-                stream_mode=["messages", "values"],
-                config={"configurable": {"thread_id": thread_id, "user_id": "myself"}, 
-                       "recursion_limit": 100}
-            ):
-                output.update(chunk)
-                if not args.no_confirmations:
-                    if not output.confirm_tool_call(app_config.__dict__, chunk):
-                        break
-        except Exception as e:
-            output.update_error(e)
-        finally:
-            output.finish()
+        protected = set(app_config.tools_requires_confirmation)
+        middleware = [approval_middleware(protected, output)] if protected and not args.no_confirmations else []
+        thread_id = await manager.get_last_id() if continuing else uuid.uuid4().hex
 
-        await conversation_manager.save_id(thread_id, checkpointer.conn)
+        async with AsyncSqliteSaver.from_conn_string(str(SQLITE_DB)) as checkpointer:
+            agent = create_agent(
+                model, tools, system_prompt=prompt, checkpointer=checkpointer, store=store, middleware=middleware,
+            )
+            output.start()
+            try:
+                async for chunk in agent.astream(
+                    {"messages": [query]},
+                    stream_mode=["messages", "values"],
+                    config={"configurable": {"thread_id": thread_id, "user_id": "myself"}, "recursion_limit": 100},
+                ):
+                    output.update(chunk)
+            finally:
+                output.finish()
+        await manager.save_id(thread_id)
+    finally:
+        await close_toolkits(toolkits)
 
-    for toolkit in toolkits:
-        await toolkit.close()
 
 def parse_query(args: argparse.Namespace) -> tuple[HumanMessage, bool]:
     """
     Parse the query from command line arguments.
     Returns a tuple of (HumanMessage, is_conversation_continuation).
     """
-    query_parts = ' '.join(args.query).split()
+    query_parts = list(args.query)
     stdin_content = ""
     stdin_image = None
     is_continuation = False
@@ -298,11 +301,11 @@ def parse_query(args: argparse.Namespace) -> tuple[HumanMessage, bool]:
     elif not sys.stdin.isatty():
         stdin_data = sys.stdin.buffer.read()
         # Try to detect if it's an image
-        image_type = imghdr.what(None, h=stdin_data)
-        if image_type:
+        image_type = filetype.guess_mime(stdin_data) if stdin_data else None
+        if image_type and image_type.startswith("image/"):
             # It's an image, encode it as base64
             stdin_image = base64.b64encode(stdin_data).decode('utf-8')
-            mime_type = mimetypes.guess_type(f"dummy.{image_type}")[0] or f"image/{image_type}"
+            mime_type = image_type
         else:
             # It's text
             stdin_content = stdin_data.decode('utf-8').strip()
@@ -353,10 +356,19 @@ def parse_query(args: argparse.Namespace) -> tuple[HumanMessage, bool]:
 
     return HumanMessage(content=content), is_continuation
 
-def main() -> None:
+def main() -> int:
     """Entry point of the script."""
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        causes = error.exceptions if isinstance(error, ExceptionGroup) else (error,)
+        for cause in causes:
+            print(f"Error: {cause}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -5,19 +5,16 @@ It implements the BaseStore interface from langgraph.
 """
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from typing_extensions import Annotated
-import uuid
 
 import aiosqlite
 from langchain_core.embeddings import Embeddings
-from langgraph.prebuilt import InjectedStore
 from langgraph.store.base import BaseStore
-from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import tool
+from langchain.tools import ToolRuntime, tool
 
 from langgraph.store.base import (
     BaseStore,
@@ -40,14 +37,22 @@ logger = logging.getLogger(__name__)
         
 
 @tool
-async def save_memory(memories: List[str], *, config: RunnableConfig, store: Annotated[BaseStore, InjectedStore()]) -> str:
-    '''Save the given memory for the current user. Do not save duplicate memories.'''
-    user_id = config.get("configurable", {}).get("user_id")
+async def save_memory(memories: list[str], runtime: ToolRuntime) -> str:
+    """Save user preferences or facts they explicitly asked to keep. Ignore duplicates."""
+    store = runtime.store
+    if store is None:
+        return "Memory was not saved: no store is configured."
+    user_id = runtime.config.get("configurable", {}).get("user_id") or "myself"
     namespace = ("memories", user_id)
-    for memory in memories:
-        id = uuid.uuid4().hex
-        await store.aput(namespace, f"memory_{id}", {"data": memory})
-    return f"Saved memories: {memories}"
+    saved = []
+    for memory in dict.fromkeys(text.strip() for text in memories if text.strip()):
+        if await store.asearch(namespace, filter={"data": memory}, limit=1):
+            continue
+        key = "memory_" + hashlib.sha256(memory.encode()).hexdigest()
+        await store.aput(namespace, key, {"data": memory})
+        saved.append(memory)
+    return f"Saved memories: {saved}" if saved else "No new memories saved."
+
 
 async def get_memories(store: BaseStore, user_id: str = "myself", query: str = None) -> List[str]:
     namespace = ("memories", user_id)
