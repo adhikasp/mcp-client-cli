@@ -2,6 +2,7 @@
 import json
 import os
 import argparse
+from contextlib import closing
 import base64
 from pathlib import Path
 import shutil
@@ -118,7 +119,7 @@ def main():
             if not minimal:
                 run("--text-only", "remember", expected="smoke-ok: remember")
                 run("--show-memories", expected="only a synthetic memory")
-                with sqlite3.connect(clidir / "conversations.db") as db:
+                with closing(sqlite3.connect(clidir / "conversations.db")) as db:
                     assert db.execute("select count(*) from items where namespace = 'memories/myself'").fetchone()[0] == 1
                 config["mcpServers"]["test"]["requires_confirmation"] = ["smoke_echo"]
                 path.write_text(json.dumps(config), encoding="utf-8")
