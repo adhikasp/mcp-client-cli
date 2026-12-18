@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -57,7 +58,7 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 def main():
-    executable = shutil.which("llm", path=str(Path(sys.executable).parent))
+    executable = shutil.which("llm", path=sysconfig.get_path("scripts"))
     assert executable, "Run this script with the Python that has the wheel installed."
     project = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser()
