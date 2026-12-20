@@ -1,0 +1,25 @@
+{
+  "systemPrompt": "You are a helpful assistant with access to the public Battle Training MCP server. Current time: {today_datetime}.",
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "temperature": 0
+  },
+  "mcpServers": {
+    "battle_training": {
+      "transport": "streamable-http",
+      "url": "https://api.battle.training/mcp",
+      "enabled": true,
+      "exclude_tools": [],
+      "requires_confirmation": [
+        "create_account",
+        "create_bot",
+        "upload_version",
+        "enrol_ladder",
+        "set_payout_wallet",
+        "set_bot_x",
+        "set_operator_x"
+      ]
+    }
+  }
+}
