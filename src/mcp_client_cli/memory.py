@@ -51,7 +51,7 @@ async def save_memory(memories: list[str], runtime: ToolRuntime) -> str:
         key = "memory_" + hashlib.sha256(memory.encode()).hexdigest()
         await store.aput(namespace, key, {"data": memory})
         saved.append(memory)
-    return f"Saved memories: {saved}" if saved else "No new memories saved."
+    return f"Saved memories: {saved}" if saved else "Already saved. Answer the user now."
 
 
 async def get_memories(store: BaseStore, user_id: str = "myself", query: str = None) -> List[str]:
