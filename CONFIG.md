@@ -41,7 +41,7 @@ The configuration file can be placed in either:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `systemPrompt` | string | Yes | System prompt for the LLM |
+| `systemPrompt` | string | Yes | System prompt for the LLM. `{today_datetime}` is replaced with the current time and `{memories}` with the saved memories; leave out `{memories}` and saved memories are not sent to the model |
 | `llm` | object | No | LLM configuration |
 | `mcpServers` | object | No | Dictionary of MCP server configurations |
 

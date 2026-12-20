@@ -33,7 +33,7 @@ class Model(BaseHTTPRequestHandler):
         tools = {x["function"]["name"] for x in body.get("tools", [])}
         tail = messages[user_index + 1:]
         tool_msg = next((m for m in tail if m["role"] == "tool"), None)
-        wanted_tool = "smoke_echo" if user in {"tool", "deny"} else "save_memory" if user == "remember" else None
+        wanted_tool = "smoke_echo" if user in {"tool", "deny"} else "save_memory" if user in {"remember", "remember again"} else None
         if wanted_tool and tool_msg is None and wanted_tool in tools:
             args = {"value": "proof-mcp"} if wanted_tool == "smoke_echo" else {"memories": ["only a synthetic memory", "only a synthetic memory"]}
             delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_" + user, "type": "function", "function": {"name": wanted_tool, "arguments": json.dumps(args)}}]}
@@ -47,6 +47,9 @@ class Model(BaseHTTPRequestHandler):
                 assert tool_msg and "denied" in tool_msg["content"].lower() and "proof-mcp" not in tool_msg["content"], messages
             if user == "remember":
                 assert tool_msg and "synthetic memory" in tool_msg["content"], messages
+            if user == "remember again":
+                assert tool_msg and tool_msg["content"] == "Already saved. Answer the user now.", messages
+                assert any("only a synthetic memory" in str(m.get("content")) for m in messages if m["role"] == "system"), messages
             delta = {"role": "assistant", "content": f"smoke-ok: {user}"}
             finish = "stop"
         payload = [dict(delta=delta, finish_reason=None), dict(delta={}, finish_reason=finish)]
@@ -119,6 +122,7 @@ def main():
             if not minimal:
                 run("--text-only", "remember", expected="smoke-ok: remember")
                 run("--show-memories", expected="only a synthetic memory")
+                run("--text-only", "remember again", expected="smoke-ok: remember again")
                 with closing(sqlite3.connect(clidir / "conversations.db")) as db:
                     assert db.execute("select count(*) from items where namespace = 'memories/myself'").fetchone()[0] == 1
                 config["mcpServers"]["test"]["requires_confirmation"] = ["smoke_echo"]
