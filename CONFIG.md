@@ -95,6 +95,22 @@ changing credentials cannot reuse a previous credential's tool catalog.
 `enabled`, `exclude_tools` and `requires_confirmation` work with both local
 and remote servers. `args` and `env` are for stdio subprocesses only.
 
+For a quick keyless smoke test over Streamable HTTP (no API token required; sends a custom `User-Agent` header):
+
+```json
+{
+  "mcpServers": {
+    "health-vietnam": {
+      "transport": "streamable-http",
+      "url": "https://healthvietnam.com/mcp",
+      "headers": {
+        "User-Agent": "mcp-client-cli/1.0"
+      }
+    }
+  }
+}
+```
+
 ## Example Configuration
 
 ```json
