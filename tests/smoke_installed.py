@@ -109,6 +109,9 @@ def main():
                 exe=args.previous_cli or executable)
             run("--text-only", "--no-tools", "c", "follow up", expected="smoke-ok: follow up")
             if not minimal:
+                raw = "long line " * 20 + "80:key:443\tend"
+                run("--text-only", "--no-tools", raw, expected=raw)
+                run("--text-only", "--no-tools", "--no-intermediates", raw, expected=raw)
                 png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==")
                 run("--text-only", "--no-tools", "--no-intermediates", expected="smoke-ok: image", stdin=png)
                 run("--text-only", "--no-tools", "simulate provider failure", exit_code=1)
