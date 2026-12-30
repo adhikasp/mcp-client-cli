@@ -58,8 +58,12 @@ class OutputHandler:
 
     def _write_raw(self, text: str) -> None:
         """Write text as is. Console.print would wrap lines, expand tabs and replace emoji codes."""
-        self.console.file.write(text)
-        self.console.file.flush()
+        try:
+            self.console.file.write(text)
+            self.console.file.flush()
+        except BrokenPipeError:
+            # The reader is gone, for example `llm --text-only ... | head`. Exit quietly, as Console.print does.
+            self.console.on_broken_pipe()
 
     def _parse_chunk(self, chunk: any, md: str = "") -> str:
         """
