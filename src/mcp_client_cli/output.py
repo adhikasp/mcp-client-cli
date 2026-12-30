@@ -34,7 +34,7 @@ class OutputHandler:
         if self.only_last_message:
             return
         if self.text_only:
-            self.console.print(self._parse_chunk(chunk), end="", markup=False, highlight=False)
+            self._write_raw(self._parse_chunk(chunk))
         else:
             self.md = self._parse_chunk(chunk, self.md)
             if self._live is not None:
@@ -49,12 +49,17 @@ class OutputHandler:
     def finish(self):
         self.stop()
         if self.only_last_message and self.last_message:
-            self.console.print(
-                self.last_message if self.text_only else Markdown(self.last_message),
-                markup=False, highlight=False,
-            )
+            if self.text_only:
+                self._write_raw(self.last_message + "\n")
+            else:
+                self.console.print(Markdown(self.last_message))
         elif not self.text_only and not self.only_last_message:
             self.console.print(Markdown(self.md))
+
+    def _write_raw(self, text: str) -> None:
+        """Write text as is. Console.print would wrap lines, expand tabs and replace emoji codes."""
+        self.console.file.write(text)
+        self.console.file.flush()
 
     def _parse_chunk(self, chunk: any, md: str = "") -> str:
         """
