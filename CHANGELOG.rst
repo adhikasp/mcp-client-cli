@@ -1,6 +1,15 @@
 Changelog
 =========
 
+v1.1.1 (2026-12-30)
+-------------------
+
+- Print ``--text-only`` output exactly as the model wrote it. Long lines are no
+  longer wrapped, tabs are kept, and text such as ``80:key:443`` is no longer
+  turned into an emoji. Thanks to Lingga Ardyansyah (#59).
+- Send saved memories to the model in the example prompt, and tell the model
+  to answer when it tries to save the same memory again (#56).
+
 v1.1.0 (2026-12-18)
 -------------------
 
