@@ -109,6 +109,9 @@ def main():
                 exe=args.previous_cli or executable)
             run("--text-only", "--no-tools", "c", "follow up", expected="smoke-ok: follow up")
             if not minimal:
+                url = "https://example.test/watch?v=abc&t=42"
+                for arg in (url, f"url={url}"):
+                    run("--text-only", "--no-tools", "p", "yt", arg, expected=f"The url is {url}")
                 raw = "long line " * 20 + "80:key:443\tend"
                 run("--text-only", "--no-tools", raw, expected=raw)
                 run("--text-only", "--no-tools", "--no-intermediates", raw, expected=raw)

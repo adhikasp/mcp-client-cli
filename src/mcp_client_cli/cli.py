@@ -330,8 +330,10 @@ def parse_query(args: argparse.Namespace) -> tuple[HumanMessage, bool]:
             try:
                 # Extract variable names from the template
                 var_names = re.findall(r'\{(\w+)\}', template)
-                # Create dict mapping parameter names to arguments
-                template_vars = dict(zip(var_names, template_args))
+                template_vars = {
+                    name: value.removeprefix(f"{name}=")
+                    for name, value in zip(var_names, template_args)
+                }
                 query_text = template.format(**template_vars)
             except KeyError as e:
                 print(f"Error: Missing argument {e}")
