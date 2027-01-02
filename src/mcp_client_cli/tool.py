@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 import httpx2
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool, BaseToolkit, ToolException
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.sse import sse_client
@@ -132,6 +133,42 @@ class McpToolkit(BaseToolkit):
             for schema in cached if schema.name not in self.exclude_tools
         ]
 
+    def _error_detail(self, error: Exception) -> str:
+        return str(error) if isinstance(self.server_param, StdioServerParameters) else _safe_connection_error(error)
+
+    async def list_prompts(self) -> list[types.Prompt]:
+        """List the prompts of the server. Servers without prompt support have none."""
+        try:
+            session = await self._start_session()
+            capabilities = session.server_capabilities
+            if capabilities is None or capabilities.prompts is None:
+                return []
+            page = await session.list_prompts()
+            prompts = list(page.prompts)
+            cursors = set()
+            while page.next_cursor:
+                if page.next_cursor in cursors:
+                    raise RuntimeError("Server returned a repeated prompts cursor.")
+                cursors.add(page.next_cursor)
+                page = await session.list_prompts(params=types.PaginatedRequestParams(cursor=page.next_cursor))
+                prompts.extend(page.prompts)
+            return prompts
+        except Exception as error:
+            raise RuntimeError(
+                f"Could not list prompts from MCP server {self.name!r}: {self._error_detail(error)}"
+            ) from None
+
+    async def get_prompt(self, name: str, arguments: dict[str, str]) -> list[BaseMessage]:
+        """Get a prompt from the server as LangChain messages."""
+        try:
+            session = await self._start_session()
+            result = await session.get_prompt(name, arguments=arguments)
+        except Exception as error:
+            raise RuntimeError(
+                f"Could not get prompt {name!r} from MCP server {self.name!r}: {self._error_detail(error)}"
+            ) from None
+        return [_prompt_message(message) for message in result.messages]
+
     async def close(self) -> None:
         if self._owner is not None:
             self._done.set()
@@ -143,6 +180,19 @@ class McpToolkit(BaseToolkit):
 
     def get_tools(self) -> list[BaseTool]:
         return self._tools
+
+
+def _prompt_message(message: types.PromptMessage) -> BaseMessage:
+    content = message.content
+    if isinstance(content, types.TextContent):
+        value = content.text
+    elif isinstance(content, types.EmbeddedResource) and isinstance(content.resource, types.TextResourceContents):
+        value = content.resource.text
+    elif isinstance(content, types.ImageContent):
+        value = [{"type": "image_url", "image_url": {"url": f"data:{content.mime_type};base64,{content.data}"}}]
+    else:
+        raise ValueError(f"Prompt content of type {content.type!r} is not supported.")
+    return AIMessage(content=value) if message.role == "assistant" else HumanMessage(content=value)
 
 
 class McpTool(BaseTool):

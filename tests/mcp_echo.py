@@ -14,5 +14,10 @@ def smoke_echo(value: str) -> str:
             handle.write("called\n")
     return value
 
+@server.prompt()
+def smoke_greet(name: str, tone: str = "calm") -> str:
+    """Greet someone."""
+    return f"greet {name} in a {tone} tone"
+
 if __name__ == "__main__":
     server.run(transport="stdio")
