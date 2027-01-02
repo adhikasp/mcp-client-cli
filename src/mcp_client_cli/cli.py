@@ -18,10 +18,11 @@ import filetype
 from langchain.agents import create_agent
 from langchain.agents.middleware import wrap_tool_call
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from mcp import StdioServerParameters
+from mcp import StdioServerParameters, types
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Confirm
 from rich.table import Table
 
@@ -39,7 +40,7 @@ async def run() -> None:
     """Run the LLM agent."""
     args = setup_argument_parser()
     if args.list_prompts:
-        handle_list_prompts()
+        await handle_list_prompts()
         return
     if args.show_memories:
         await handle_show_memories()
@@ -50,10 +51,18 @@ async def run() -> None:
         await handle_list_tools(app_config, args)
         return
 
-    query, continuing = parse_query(args)
-    if not query.content:
+    if len(args.query) >= 2 and args.query[0] == 'p' and args.query[1] not in prompt_templates:
+        messages = await load_mcp_prompt(server_configs(app_config), args.query[1], args.query[2:])
+        args.query = []
+        piped, continuing = parse_query(args)
+        if piped.content:
+            messages.insert(0, piped)
+    else:
+        query, continuing = parse_query(args)
+        messages = [query] if query.content else []
+    if not messages:
         raise ValueError("No prompt provided. Run llm --help for examples.")
-    await handle_conversation(args, query, continuing, app_config)
+    await handle_conversation(args, messages, continuing, app_config)
 
 
 def setup_argument_parser() -> argparse.Namespace:
@@ -65,7 +74,7 @@ def setup_argument_parser() -> argparse.Namespace:
 Examples:
   llm "What is the capital of France?"     Ask a simple question
   llm c "tell me more"                     Continue previous conversation
-  llm p review                             Use a prompt template
+  llm p review                             Use a prompt template or MCP prompt
   cat file.txt | llm                       Process input from a file
   llm --list-tools                         Show available tools
   llm --list-prompts                       Show available prompt templates
@@ -77,7 +86,7 @@ Examples:
                        help='The query to process (default: read from stdin). '
                             'Special prefixes:\n'
                             '  c: Continue previous conversation\n'
-                            '  p: Use prompt template')
+                            '  p: Use prompt template or MCP prompt')
     parser.add_argument('--list-tools', action='store_true',
                        help='List all available LLM tools')
     parser.add_argument('--list-prompts', action='store_true',
@@ -129,7 +138,7 @@ async def handle_show_memories() -> None:
         table.add_row(memory)
     console.print(table)
 
-def handle_list_prompts() -> None:
+async def handle_list_prompts() -> None:
     """Handle the --list-prompts command."""
     console = Console()
     table = Table(title="Available Prompt Templates")
@@ -141,6 +150,73 @@ def handle_list_prompts() -> None:
         table.add_row(name, template, ", ".join(re.findall(r'\{(\w+)\}', template)))
         
     console.print(table)
+
+    try:
+        app_config = AppConfig.load()
+    except FileNotFoundError:
+        return  # The built-in templates need no configuration.
+    toolkits, prompts = await load_prompts(server_configs(app_config))
+    await close_toolkits(toolkits)
+    if not prompts:
+        return
+    table = Table(title="Available MCP Prompts")
+    table.add_column("MCP Server", style="cyan")
+    table.add_column("Name", style="cyan")
+    table.add_column("Description", style="green")
+    table.add_column("Arguments")
+    for toolkit, prompt in prompts:
+        arguments = ", ".join(a.name if a.required else f"{a.name} (optional)" for a in prompt.arguments or [])
+        table.add_row(*map(escape, (toolkit.name, prompt.name, prompt.description or "", arguments)))
+    console.print(table)
+
+
+async def load_prompts(configs: list[McpServerConfig]) -> tuple[list[McpToolkit], list[tuple[McpToolkit, types.Prompt]]]:
+    """Connect to the servers and list their prompts. The caller closes the toolkits."""
+    toolkits = [McpToolkit(name=c.server_name, server_param=c.server_param) for c in configs]
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            results = [tasks.create_task(toolkit.list_prompts()) for toolkit in toolkits]
+        return toolkits, [(t, prompt) for t, result in zip(toolkits, results) for prompt in result.result()]
+    except BaseException:
+        await close_toolkits(toolkits)
+        raise
+
+
+async def load_mcp_prompt(configs: list[McpServerConfig], name: str, values: list[str]) -> list[BaseMessage]:
+    """Find a prompt by name and get its messages from the MCP server."""
+    toolkits, prompts = await load_prompts(configs)
+    try:
+        matches = [(toolkit, prompt) for toolkit, prompt in prompts if prompt.name == name]
+        if not matches:
+            available = ", ".join([*prompt_templates, *(prompt.name for _, prompt in prompts)])
+            raise ValueError(f"Prompt {name!r} not found. Available prompts: {available}")
+        if len(matches) > 1:
+            servers = ", ".join(toolkit.name for toolkit, _ in matches)
+            raise ValueError(f"Prompt {name!r} is ambiguous, these MCP servers all provide it: {servers}")
+        toolkit, prompt = matches[0]
+        return await toolkit.get_prompt(name, prompt_arguments(prompt, values))
+    finally:
+        await close_toolkits(toolkits)
+
+
+def prompt_arguments(prompt: types.Prompt, values: list[str]) -> dict[str, str]:
+    """Match name=value and positional values to the arguments of an MCP prompt."""
+    names = [argument.name for argument in prompt.arguments or []]
+    arguments, positional = {}, []
+    for value in values:
+        key, separator, rest = value.partition("=")
+        if separator and key in names:
+            arguments[key] = rest
+        else:
+            positional.append(value)
+    free = [name for name in names if name not in arguments]
+    if len(positional) > len(free):
+        raise ValueError(f"Too many arguments for prompt {prompt.name!r}. It takes: {', '.join(names) or 'none'}")
+    arguments.update(zip(free, positional))
+    missing = [a.name for a in prompt.arguments or [] if a.required and a.name not in arguments]
+    if missing:
+        raise ValueError(f"Missing arguments for prompt {prompt.name!r}: {', '.join(missing)}")
+    return arguments
 
 def server_configs(config: AppConfig) -> list[McpServerConfig]:
     return [
@@ -224,7 +300,7 @@ def approval_middleware(protected: set[str], output: OutputHandler):
 
 
 async def handle_conversation(
-    args: argparse.Namespace, query: HumanMessage, continuing: bool, app_config: AppConfig
+    args: argparse.Namespace, messages: list[BaseMessage], continuing: bool, app_config: AppConfig
 ) -> None:
     """Run the agent. Model errors fail the process without overwriting the last conversation."""
     llm = app_config.llm
@@ -262,7 +338,7 @@ async def handle_conversation(
             output.start()
             try:
                 async for chunk in agent.astream(
-                    {"messages": [query]},
+                    {"messages": messages},
                     stream_mode=["messages", "values"],
                     config={"configurable": {"thread_id": thread_id, "user_id": "myself"}, "recursion_limit": 100},
                 ):
@@ -320,11 +396,6 @@ def parse_query(args: argparse.Namespace) -> tuple[HumanMessage, bool]:
             query_text = ' '.join(query_parts[1:])
         elif query_parts[0] == 'p' and len(query_parts) >= 2:
             template_name = query_parts[1]
-            if template_name not in prompt_templates:
-                print(f"Error: Prompt template '{template_name}' not found.")
-                print("Available templates:", ", ".join(prompt_templates.keys()))
-                return HumanMessage(content=""), False
-
             template = prompt_templates[template_name]
             template_args = query_parts[2:]
             try:

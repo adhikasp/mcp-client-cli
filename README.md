@@ -116,7 +116,7 @@ $ cat screenshot.png | llm "Is there any error in this screenshot?"
 You can use predefined prompt templates by using the `p` prefix followed by the template name and its arguments:
 
 ```bash
-# List available prompt templates
+# List available prompt templates and MCP prompts
 $ llm --list-prompts
 
 # Use a template
@@ -124,6 +124,14 @@ $ llm p review  # Review git changes
 $ llm p commit  # Generate commit message
 $ llm p yt url=https://youtube.com/...  # Summarize YouTube video
 ```
+
+`--list-prompts` also lists the [prompts](https://modelcontextprotocol.io/docs/concepts/prompts) of your enabled MCP servers. Run them the same way, with arguments in the listed order or as `name=value`:
+
+```bash
+$ llm p summarize https://youtube.com/...
+```
+
+If a built-in template has the same name as an MCP prompt, the template is used.
 
 ### Triggering a tool
 
@@ -231,7 +239,7 @@ The CLI automatically detects if the clipboard content is text or image and hand
 
 ```bash
 $ llm --list-tools                # List all available tools
-$ llm --list-prompts              # List available prompt templates
+$ llm --list-prompts              # List available prompt templates and MCP prompts
 $ llm --no-tools                  # Run without any tools
 $ llm --force-refresh             # Force refresh tool capabilities cache
 $ llm --text-only                 # Output raw text without markdown formatting

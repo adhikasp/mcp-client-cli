@@ -82,11 +82,11 @@ def main():
                 env.pop(key)
         env["NO_PROXY"] = "127.0.0.1,localhost"
 
-        def run(*flags, expected=None, exe=executable, stdin=b"", exit_code=0):
+        def run(*flags, expected=None, exe=executable, stdin=b"", exit_code=0, error=""):
             proc = subprocess.run([str(exe), *flags], input=stdin, capture_output=True, cwd=root, env=env, timeout=35)
             proc.stdout = proc.stdout.decode("utf-8", errors="replace")
             proc.stderr = proc.stderr.decode("utf-8", errors="replace")
-            if (proc.returncode != exit_code or (expected and expected not in proc.stdout)
+            if (proc.returncode != exit_code or (expected and expected not in proc.stdout) or error not in proc.stderr
                 or (exit_code == 0 and "Error:" in proc.stdout) or "cancel scope" in proc.stderr):
                 raise AssertionError(f"llm {flags}: exit {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
             print("PASS:", " ".join(flags))
@@ -128,6 +128,16 @@ def main():
                 run("--text-only", "remember again", expected="smoke-ok: remember again")
                 with closing(sqlite3.connect(clidir / "conversations.db")) as db:
                     assert db.execute("select count(*) from items where namespace = 'memories/myself'").fetchone()[0] == 1
+                run("--list-prompts", expected="smoke_greet")
+                run("--text-only", "p", "smoke_greet", "Budi", expected="smoke-ok: greet Budi in a calm tone")
+                run("--text-only", "p", "smoke_greet", "tone=warm", "Budi", expected="smoke-ok: greet Budi in a warm tone")
+                run("p", "smoke_greet", exit_code=1, error="Missing arguments for prompt 'smoke_greet': name")
+                run("p", "smoke_greet", "a", "b", "c", exit_code=1, error="Too many arguments")
+                run("p", "unknown", exit_code=1, error="Prompt 'unknown' not found")
+                config["mcpServers"]["copy"] = config["mcpServers"]["test"]
+                path.write_text(json.dumps(config), encoding="utf-8")
+                run("p", "smoke_greet", "Budi", exit_code=1, error="ambiguous")
+                del config["mcpServers"]["copy"]
                 config["mcpServers"]["test"]["requires_confirmation"] = ["smoke_echo"]
                 path.write_text(json.dumps(config), encoding="utf-8")
                 assert marker.read_text().splitlines() == ["called"]
